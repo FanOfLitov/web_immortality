@@ -1,0 +1,742 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Web Immortality — сообщения в будущее</title>
+<link rel="stylesheet" href="/static/styles.css">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>&#9203;</text></svg>">
+</head>
+<body>
+
+<header class="topbar">
+  <button class="logo" onclick="go('feed')">
+    <span class="c1">И</span><span class="c2">м</span><span class="c3">м</span><span class="c4">о</span><span class="c1">р</span><b>талити</b>
+  </button>
+  <div class="search">
+    <span class="muted">🔍</span>
+    <input id="searchInput" type="text" placeholder="Поиск людей по @handle или e-mail" autocomplete="off">
+  </div>
+  <div class="spacer"></div>
+  <div id="authArea" class="row"></div>
+</header>
+
+<div class="layout">
+  <nav class="side" id="nav"></nav>
+  <main id="main"><div class="spinner"></div></main>
+  <aside class="right" id="aside"></aside>
+</div>
+
+<script>
+// ─────────────────────────────────────────────────────────────────────────
+//  Состояние и HTTP-слой
+// ─────────────────────────────────────────────────────────────────────────
+const state = { me: null, view: 'feed', param: null, data: {} };
+
+async function api(path, options = {}) {
+  const opts = { credentials: 'same-origin', headers: {}, ...options };
+  if (opts.body && typeof opts.body !== 'string') {
+    opts.headers['Content-Type'] = 'application/json';
+    opts.body = JSON.stringify(opts.body);
+  }
+  const res = await fetch(path, opts);
+  if (res.status === 204) return null;
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const detail = data.detail;
+    const msg = Array.isArray(detail) ? detail.map(d => d.msg).join('; ')
+              : (detail || `Ошибка ${res.status}`);
+    throw new Error(msg);
+  }
+  return data;
+}
+
+function toast(msg, isError = false) {
+  document.querySelectorAll('.toast').forEach(t => t.remove());
+  const el = document.createElement('div');
+  el.className = 'toast' + (isError ? ' err' : '');
+  el.textContent = msg;
+  document.body.appendChild(el);
+  setTimeout(() => el.remove(), 3800);
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  Утилиты форматирования
+// ─────────────────────────────────────────────────────────────────────────
+const esc = s => String(s ?? '').replace(/[&<>"']/g, c =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+
+function fmtDate(iso) {
+  if (!iso) return '—';
+  return new Date(iso).toLocaleString('ru-RU',
+    { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+}
+
+function relFuture(iso) {
+  const diff = new Date(iso) - new Date();
+  if (diff <= 0) return 'уже раскрыто';
+  const d = Math.floor(diff / 86400000), h = Math.floor(diff / 3600000) % 24;
+  const m = Math.floor(diff / 60000) % 60;
+  if (d > 365) return `через ${(d / 365).toFixed(1)} г.`;
+  if (d > 0) return `через ${d} дн. ${h} ч.`;
+  if (h > 0) return `через ${h} ч. ${m} мин.`;
+  return `через ${Math.max(m, 1)} мин.`;
+}
+
+function gap(days) {
+  if (days >= 365) return `пролежало ${(days / 365).toFixed(1)} г.`;
+  if (days >= 1) return `пролежало ${Math.round(days)} дн.`;
+  return 'свежая капсула';
+}
+
+const initials = name => (name || '?').trim().charAt(0).toUpperCase();
+
+function avatar(author) {
+  if (!author || author.is_anonymous)
+    return `<div class="avatar anon" title="Анонимно">🕶</div>`;
+  return `<div class="avatar">${esc(initials(author.display_name))}</div>`;
+}
+
+function authorLine(author, when) {
+  const name = author?.is_anonymous ? 'Аноним' : esc(author?.display_name || 'Неизвестно');
+  const handle = author?.is_anonymous || !author?.handle || author.handle === 'hidden'
+    ? '' : ` · <a href="#" onclick="go('profile','${esc(author.handle)}');return false;" class="muted">@${esc(author.handle)}</a>`;
+  return `<div><div style="font-weight:500">${name}</div>
+    <div class="small muted">${when}${handle}</div></div>`;
+}
+
+// Локальное datetime-local → ISO с таймзоной
+const toISO = v => v ? new Date(v).toISOString() : null;
+function defaultDeliverAt(hoursAhead = 24) {
+  const d = new Date(Date.now() + hoursAhead * 3600000 - new Date().getTimezoneOffset() * 60000);
+  return d.toISOString().slice(0, 16);
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  Навигация
+// ─────────────────────────────────────────────────────────────────────────
+const NAV = [
+  { id: 'feed',    icon: '🏠', label: 'Лента',        auth: false },
+  { id: 'compose', icon: '✏️', label: 'Новая капсула', auth: true },
+  { id: 'inbox',   icon: '📥', label: 'Входящие',      auth: true },
+  { id: 'sent',    icon: '📤', label: 'Отправленные',  auth: true },
+  { id: 'polls',   icon: '🔮', label: 'Предсказания',  auth: false },
+  { id: 'privacy', icon: '🔒', label: 'Приватность',   auth: true },
+];
+
+function renderNav() {
+  document.getElementById('nav').innerHTML = NAV
+    .filter(n => !n.auth || state.me)
+    .map(n => `<a href="#" class="${state.view === n.id ? 'active' : ''}"
+        onclick="go('${n.id}');return false;">
+        <span class="icon">${n.icon}</span>${n.label}</a>`).join('');
+}
+
+function renderAuthArea() {
+  const el = document.getElementById('authArea');
+  if (state.me) {
+    el.innerHTML = `
+      <button class="btn btn-ghost btn-sm" onclick="go('profile','${esc(state.me.handle)}')">
+        @${esc(state.me.handle)}</button>
+      ${avatar({ display_name: state.me.display_name })}
+      <button class="btn btn-outline btn-sm" onclick="logout()">Выйти</button>`;
+  } else {
+    el.innerHTML = `<button class="btn" onclick="showAuth()">Войти</button>`;
+  }
+}
+
+async function go(view, param = null) {
+  state.view = view; state.param = param;
+  renderNav();
+  const main = document.getElementById('main');
+  main.innerHTML = '<div class="spinner"></div>';
+  try {
+    await VIEWS[view](main, param);
+  } catch (e) {
+    main.innerHTML = `<div class="card"><h2>Не получилось</h2>
+      <p class="muted">${esc(e.message)}</p></div>`;
+  }
+  renderAside();
+}
+
+// ─────────────────────────────────────────────────────────────────────────
+//  Экраны
+// ─────────────────────────────────────────────────────────────────────────
+const VIEWS = {};
+
+VIEWS.feed = async (main) => {
+  const feed = await api('/api/feed?limit=30');
+  main.innerHTML = `
+    <h1>Лента</h1>
+    <p class="sub">Капсулы прошлого, которые раскрылись именно сегодня. Порядок подбирают рекомендации.</p>
+    ${state.me ? quickComposer() : ''}
+    ${feed.items.length ? feed.items.map(renderFeedItem).join('') : emptyState(
+      '🕰', 'Пока ничего не раскрылось',
+      'Создайте капсулу — она появится в ленте в назначенный час.')}`;
+};
+
+function quickComposer() {
+  return `<div class="card flat">
+    <div class="row" style="align-items:flex-start">
+      ${avatar({ display_name: state.me.display_name })}
+      <textarea id="quickBody" placeholder="Что сказать будущему?" style="min-height:60px"></textarea>
+    </div>
+    <div class="row between" style="margin-top:12px">
+      <input type="text" id="quickTopic" placeholder="тема (спорт, жизнь…)" style="max-width:200px">
+      <div class="row">
+        <button class="btn btn-outline btn-sm" onclick="go('compose')">Отложить в будущее</button>
+        <button class="btn btn-sm" onclick="quickPost()">Опубликовать</button>
+      </div>
+    </div></div>`;
+}
+
+async function quickPost() {
+  const body = document.getElementById('quickBody').value.trim();
+  if (!body) return toast('Напишите текст', true);
+  try {
+    await api('/api/wall', { method: 'POST', body: {
+      body, topic: document.getElementById('quickTopic').value.trim() || null } });
+    toast('Опубликовано на стене');
+    go('feed');
+  } catch (e) { toast(e.message, true); }
+}
+
+function renderFeedItem(item) {
+  const p = item.post;
+  const reasons = item.reasons.map(r => `<span class="chip">${esc(r)}</span>`).join('');
+  return `<div class="card">
+    <div class="reasons">${reasons}</div>
+    <div class="row">${avatar(p.author)}${authorLine(p.author,
+      `написано ${fmtDate(p.written_at)}`)}
+      <div class="spacer"></div>
+      <span class="chip ${p.time_gap_days >= 30 ? 'amber' : ''}">${gap(p.time_gap_days)}</span>
+    </div>
+    <div class="post-body">${esc(p.body)}</div>
+    ${p.topic ? `<span class="chip blue">#${esc(p.topic)}</span>` : ''}
+    ${p.poll ? renderPoll(p.poll) : ''}
+    <hr class="sep">
+    <div class="row between">
+      <div class="row small muted">
+        <span>👁 ${p.views}</span><span>❤️ ${p.likes}</span>
+        <span class="mono">score ${item.score}</span>
+      </div>
+      ${state.me ? `<button class="btn btn-ghost btn-sm"
+        onclick="likePost('${esc(p.public_id)}')">Нравится</button>` : ''}
+    </div></div>`;
+}
+
+async function likePost(id) {
+  try { await api(`/api/posts/${id}/like`, { method: 'POST' }); go(state.view, state.param); }
+  catch (e) { toast(e.message, true); }
+}
+
+// ── Голосования ──────────────────────────────────────────────────────────
+function renderPoll(poll) {
+  const statusChip = {
+    open: '<span class="chip green">Идёт голосование</span>',
+    locked: '<span class="chip amber">Голосование закрыто</span>',
+    resolved: '<span class="chip blue">Исход известен</span>',
+  }[poll.status];
+
+  const options = poll.options.map(o => {
+    const pct = Math.round(o.share * 100);
+    const chosen = poll.my_vote_option_id === o.id;
+    const cls = ['option', chosen ? 'chosen' : '', o.is_correct ? 'correct' : ''].join(' ');
+    const canVote = poll.status === 'open' && state.me;
+    return `<div class="${cls}" ${canVote
+      ? `onclick="vote('${esc(poll.public_id)}',${o.id})"` : ''}>
+      <div class="bar" style="width:${pct}%"></div>
+      <div class="label">
+        <span>${o.is_correct ? '✓ ' : ''}${chosen ? '● ' : ''}${esc(o.text)}</span>
+        <span class="muted mono">${pct}% · ${o.votes}</span>
+      </div></div>`;
+  }).join('');
+
+  let footer = `${poll.total_votes} голос(ов)`;
+  if (poll.status === 'open') footer += ` · закроется ${relFuture(poll.closes_at)}`;
+  if (poll.my_vote_is_correct === true) footer += ' · вы угадали 🎯';
+  if (poll.my_vote_is_correct === false) footer += ' · вы не угадали';
+
+  const canResolve = state.me && poll.author && !poll.author.is_anonymous
+    && poll.author.handle === state.me.handle && poll.status !== 'resolved';
+
+  return `<div class="poll">
+    <div class="row between" style="margin-bottom:8px">
+      <div class="poll-q">🔮 ${esc(poll.question)}</div>${statusChip}
+    </div>
+    ${options}
+    <div class="small muted" style="margin-top:8px">${footer}</div>
+    ${!state.me && poll.status === 'open'
+      ? '<div class="small muted" style="margin-top:6px">Войдите, чтобы проголосовать</div>' : ''}
+    ${canResolve ? `<button class="btn btn-outline btn-sm" style="margin-top:10px"
+      onclick="promptResolve('${esc(poll.public_id)}')">Подвести итог</button>` : ''}
+  </div>`;
+}
+
+async function vote(pollId, optionId) {
+  if (!state.me) return showAuth();
+  try {
+    await api(`/api/polls/${pollId}/vote`, { method: 'POST', body: { option_id: optionId } });
+    toast('Голос учтён');
+    go(state.view, state.param);
+  } catch (e) { toast(e.message, true); }
+}
+
+async function promptResolve(pollId) {
+  const poll = await api(`/api/polls/${pollId}`);
+  const list = poll.options.map((o, i) => `${i + 1}. ${o.text}`).join('\n');
+  const answer = prompt(`Какой вариант оказался верным?\n\n${list}\n\nВведите номер:`);
+  const idx = parseInt(answer, 10) - 1;
+  if (isNaN(idx) || !poll.options[idx]) return;
+  try {
+    await api(`/api/polls/${pollId}/resolve`, { method: 'POST',
+      body: { correct_option_id: poll.options[idx].id } });
+    toast('Исход зафиксирован');
+    go(state.view, state.param);
+  } catch (e) { toast(e.message, true); }
+}
+
+VIEWS.polls = async (main) => {
+  const polls = await api('/api/polls?limit=30');
+  main.innerHTML = `
+    <h1>Предсказания</h1>
+    <p class="sub">Люди из прошлого пытались угадать будущее. Проверьте, кто оказался прав.</p>
+    ${polls.length ? polls.map(p => `<div class="card">
+        <div class="row">${avatar(p.author)}${authorLine(p.author, fmtDate(p.created_at))}</div>
+        ${renderPoll(p)}</div>`).join('')
+      : emptyState('🔮', 'Пока нет предсказаний',
+          'Создайте капсулу с голосованием — пусть сообщество угадывает исход.')}`;
+};
+
+// ── Составление капсулы ──────────────────────────────────────────────────
+VIEWS.compose = async (main) => {
+  main.innerHTML = `
+    <h1>Новая капсула времени</h1>
+    <p class="sub">Сообщение запечатано до назначенной даты — ни получатель, ни лента его до этого не увидят.</p>
+    <div class="card flat">
+      <div class="tabs">
+        <button class="active" data-kind="wall"   onclick="switchKind(this)">На стену</button>
+        <button data-kind="direct" onclick="switchKind(this)">Пользователю</button>
+        <button data-kind="email"  onclick="switchKind(this)">На почту</button>
+      </div>
+
+      <div id="kindFields"></div>
+
+      <label class="field"><span>Текст сообщения</span>
+        <textarea id="cBody" placeholder="Дорогое будущее…"></textarea></label>
+
+      <div class="row wrap" style="gap:16px">
+        <label class="field" style="flex:1;min-width:220px"><span>Дата раскрытия</span>
+          <input type="datetime-local" id="cDeliver" value="${defaultDeliverAt()}"></label>
+        <label class="field" style="flex:1;min-width:160px"><span>Тема (для рекомендаций)</span>
+          <input type="text" id="cTopic" placeholder="спорт, карьера, любовь"></label>
+      </div>
+
+      <label class="checkbox"><input type="checkbox" id="cAnon"
+        ${state.me?.anonymous_by_default ? 'checked' : ''}>
+        <span>Отправить анонимно — имя и @handle скрыты</span></label>
+
+      <label class="checkbox"><input type="checkbox" id="cPollOn" onchange="togglePoll()">
+        <span>Добавить голосование-предсказание</span></label>
+
+      <div id="pollBox" style="display:none">
+        <label class="field"><span>Вопрос</span>
+          <input type="text" id="pQuestion" placeholder="Кто выиграет финал?"></label>
+        <label class="field"><span>Варианты ответа (по одному в строке, минимум 2)</span>
+          <textarea id="pOptions" placeholder="Спартак&#10;Зенит&#10;Ничья"></textarea></label>
+        <label class="field"><span>Голосование закрывается</span>
+          <input type="datetime-local" id="pCloses" value="${defaultDeliverAt(24 * 7)}"></label>
+      </div>
+
+      <hr class="sep">
+      <button class="btn" id="sendBtn" onclick="submitCapsule()">Запечатать капсулу</button>
+    </div>`;
+  switchKind(main.querySelector('[data-kind=wall]'));
+};
+
+let currentKind = 'wall';
+function switchKind(btn) {
+  currentKind = btn.dataset.kind;
+  document.querySelectorAll('.tabs button').forEach(b => b.classList.toggle('active', b === btn));
+  const box = document.getElementById('kindFields');
+  if (currentKind === 'direct') {
+    box.innerHTML = `<label class="field"><span>Кому (@handle)</span>
+      <input type="text" id="cHandle" placeholder="ivan"></label>`;
+  } else if (currentKind === 'email') {
+    box.innerHTML = `
+      <label class="field"><span>E-mail получателя</span>
+        <input type="email" id="cEmail" placeholder="future@example.com"></label>
+      <label class="field"><span>Тема письма</span>
+        <input type="text" id="cSubject" placeholder="Письмо из прошлого"></label>`;
+  } else {
+    box.innerHTML = `<p class="small muted">Пост появится на вашей стене и в лентах
+      пользователей в назначенный момент.</p>`;
+  }
+}
+
+function togglePoll() {
+  document.getElementById('pollBox').style.display =
+    document.getElementById('cPollOn').checked ? 'block' : 'none';
+}
+
+async function submitCapsule() {
+  const btn = document.getElementById('sendBtn');
+  const body = document.getElementById('cBody').value.trim();
+  const deliverAt = document.getElementById('cDeliver').value;
+  if (!body) return toast('Введите текст сообщения', true);
+  if (!deliverAt) return toast('Укажите дату раскрытия', true);
+
+  const payload = {
+    kind: currentKind,
+    body,
+    deliver_at: toISO(deliverAt),
+    topic: document.getElementById('cTopic').value.trim() || null,
+    is_anonymous: document.getElementById('cAnon').checked,
+  };
+  if (currentKind === 'direct')
+    payload.recipient_handle = document.getElementById('cHandle').value.trim();
+  if (currentKind === 'email') {
+    payload.recipient_email = document.getElementById('cEmail').value.trim();
+    payload.subject = document.getElementById('cSubject').value.trim() || null;
+  }
+  if (document.getElementById('cPollOn').checked) {
+    const options = document.getElementById('pOptions').value
+      .split('\n').map(s => s.trim()).filter(Boolean);
+    payload.poll = {
+      question: document.getElementById('pQuestion').value.trim(),
+      options,
+      closes_at: toISO(document.getElementById('pCloses').value),
+    };
+  }
+
+  btn.disabled = true;
+  try {
+    const msg = await api('/api/messages', { method: 'POST', body: payload });
+    toast(`Капсула запечатана — раскроется ${relFuture(msg.deliver_at)}`);
+    go('sent');
+  } catch (e) { toast(e.message, true); btn.disabled = false; }
+}
+
+// ── Почта: входящие и отправленные ───────────────────────────────────────
+VIEWS.inbox = async (main) => {
+  const list = await api('/api/messages/inbox?include_pending=true');
+  main.innerHTML = `<h1>Входящие</h1>
+    <p class="sub">Капсулы, адресованные вам. Запечатанные откроются автоматически.</p>
+    ${list.length ? list.map(m => renderMessage(m, 'in')).join('')
+      : emptyState('📭', 'Пока пусто', 'Здесь появятся сообщения из прошлого.')}`;
+};
+
+VIEWS.sent = async (main) => {
+  const list = await api('/api/messages/sent');
+  main.innerHTML = `<h1>Отправленные</h1>
+    <p class="sub">Ваши капсулы и их статус доставки.</p>
+    ${list.length ? list.map(m => renderMessage(m, 'out')).join('')
+      : emptyState('📤', 'Вы ещё не отправляли капсул',
+        '<button class="btn" onclick="go(\'compose\')">Создать первую</button>')}`;
+};
+
+const KIND_LABEL = { direct: '👤 Личное', email: '✉️ На почту', wall: '📰 На стену' };
+const STATUS_CHIP = {
+  scheduled: '<span class="chip amber">Запечатано</span>',
+  delivered: '<span class="chip green">Доставлено</span>',
+  failed: '<span class="chip red">Ошибка доставки</span>',
+  cancelled: '<span class="chip">Отменено</span>',
+};
+
+function renderMessage(m, dir) {
+  const target = m.kind === 'direct' ? `@${esc(m.recipient_handle || '—')}`
+    : m.kind === 'email' ? esc(m.recipient_email || 'скрыто') : 'стена';
+  return `<div class="card ${m.is_sealed ? 'sealed' : ''}">
+    <div class="row between">
+      <div class="row">
+        <span class="chip">${KIND_LABEL[m.kind]}</span>
+        ${STATUS_CHIP[m.status]}
+        ${m.is_anonymous ? '<span class="chip">🕶 анонимно</span>' : ''}
+      </div>
+      <span class="small muted">${m.status === 'scheduled'
+        ? relFuture(m.deliver_at) : fmtDate(m.delivered_at || m.deliver_at)}</span>
+    </div>
+    ${m.subject ? `<h3 style="margin-top:12px">${esc(m.subject)}</h3>` : ''}
+    <div class="post-body">${m.body ? esc(m.body)
+      : '<span class="muted">🔒 Содержимое запечатано до момента раскрытия</span>'}</div>
+    <div class="small muted">
+      ${dir === 'out' ? `кому: ${target}` : `от: ${m.sender?.is_anonymous ? 'Аноним'
+        : esc(m.sender?.display_name || '—')}`}
+      · раскрытие ${fmtDate(m.deliver_at)}
+    </div>
+    ${m.poll ? renderPoll(m.poll) : ''}
+    ${dir === 'out' && m.status === 'scheduled'
+      ? `<button class="btn btn-ghost btn-sm" style="margin-top:10px"
+          onclick="cancelMsg('${esc(m.public_id)}')">Отменить отправку</button>` : ''}
+  </div>`;
+}
+
+async function cancelMsg(id) {
+  if (!confirm('Отменить доставку этой капсулы?')) return;
+  try { await api(`/api/messages/${id}`, { method: 'DELETE' }); toast('Отменено'); go('sent'); }
+  catch (e) { toast(e.message, true); }
+}
+
+// ── Профиль и приватность ────────────────────────────────────────────────
+VIEWS.profile = async (main, handle) => {
+  handle = handle || state.me?.handle;
+  const [user, wall] = await Promise.all([
+    api(`/api/users/${handle}`),
+    api(`/api/wall/${handle}`).catch(() => []),
+  ]);
+  const isMe = state.me && state.me.handle === handle;
+  main.innerHTML = `
+    <div class="card flat">
+      <div class="row">
+        <div class="avatar" style="width:64px;height:64px;font-size:26px">
+          ${esc(initials(user.display_name))}</div>
+        <div>
+          <h1>${esc(user.display_name)}</h1>
+          <div class="muted">@${esc(user.handle)} · с нами с ${fmtDate(user.created_at)}</div>
+          ${user.bio ? `<p>${esc(user.bio)}</p>` : ''}
+        </div>
+        <div class="spacer"></div>
+        ${isMe ? `<button class="btn btn-outline btn-sm" onclick="go('privacy')">
+          Настройки</button>` : `<button class="btn btn-sm"
+          onclick="go('compose')">Написать в будущее</button>`}
+      </div>
+    </div>
+    <h2>Стена</h2>
+    ${wall.length ? wall.map(p => renderFeedItem({ post: p, score: 0, reasons: [] })).join('')
+      : emptyState('📝', 'Стена пуста', '')}`;
+};
+
+VIEWS.privacy = async (main) => {
+  const me = await api('/api/auth/me');
+  state.me = me;
+  const opt = (v, label, desc) => `<option value="${v}" ${me.visibility === v ? 'selected' : ''}>
+    ${label} — ${desc}</option>`;
+  main.innerHTML = `
+    <h1>Приватность и профиль</h1>
+    <p class="sub">Персональные данные — e-mail, имя, тексты сообщений — хранятся в базе
+       в зашифрованном виде (AES + HMAC).</p>
+
+    <div class="card flat">
+      <h2>Видимость профиля</h2>
+      <label class="field"><span>Кто видит ваш профиль</span>
+        <select id="pVis">
+          ${opt('public', 'Открытый', 'виден всем и в поиске')}
+          ${opt('contacts', 'Только контакты', 'видят те, с кем есть переписка')}
+          ${opt('private', 'Закрытый', 'нет в поиске, доступен по ссылке')}
+          ${opt('invisible', 'Невидимый', 'профиль скрыт полностью')}
+        </select></label>
+
+      <label class="checkbox"><input type="checkbox" id="pAnon"
+        ${me.anonymous_by_default ? 'checked' : ''}>
+        <span>По умолчанию публиковать и отправлять анонимно</span></label>
+      <label class="checkbox"><input type="checkbox" id="pEmailSearch"
+        ${me.searchable_by_email ? 'checked' : ''}>
+        <span>Разрешить находить меня по e-mail</span></label>
+      <label class="checkbox"><input type="checkbox" id="pStrangers"
+        ${me.allow_messages_from_strangers ? 'checked' : ''}>
+        <span>Принимать сообщения от незнакомцев</span></label>
+      <button class="btn" onclick="savePrivacy()">Сохранить</button>
+    </div>
+
+    <div class="card flat">
+      <h2>Профиль</h2>
+      <label class="field"><span>Отображаемое имя</span>
+        <input type="text" id="pName" value="${esc(me.display_name)}"></label>
+      <label class="field"><span>О себе</span>
+        <textarea id="pBio" style="min-height:60px">${esc(me.bio || '')}</textarea></label>
+      <button class="btn btn-outline" onclick="saveProfile()">Обновить профиль</button>
+    </div>
+
+    <div class="card flat">
+      <h2>Смена пароля</h2>
+      <p class="small muted">После смены все активные сессии будут завершены.</p>
+      <label class="field"><span>Текущий пароль</span>
+        <input type="password" id="pwOld"></label>
+      <label class="field"><span>Новый пароль (мин. 8 символов)</span>
+        <input type="password" id="pwNew"></label>
+      <button class="btn btn-outline" onclick="changePassword()">Сменить пароль</button>
+    </div>`;
+};
+
+async function savePrivacy() {
+  try {
+    state.me = await api('/api/auth/me/privacy', { method: 'PATCH', body: {
+      visibility: document.getElementById('pVis').value,
+      anonymous_by_default: document.getElementById('pAnon').checked,
+      searchable_by_email: document.getElementById('pEmailSearch').checked,
+      allow_messages_from_strangers: document.getElementById('pStrangers').checked,
+    }});
+    toast('Настройки приватности сохранены');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function saveProfile() {
+  try {
+    state.me = await api('/api/auth/me', { method: 'PATCH', body: {
+      display_name: document.getElementById('pName').value.trim(),
+      bio: document.getElementById('pBio').value.trim(),
+    }});
+    renderAuthArea();
+    toast('Профиль обновлён');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function changePassword() {
+  try {
+    await api('/api/auth/me/password', { method: 'POST', body: {
+      current_password: document.getElementById('pwOld').value,
+      new_password: document.getElementById('pwNew').value,
+    }});
+    toast('Пароль изменён');
+    document.getElementById('pwOld').value = document.getElementById('pwNew').value = '';
+  } catch (e) { toast(e.message, true); }
+}
+
+function emptyState(icon, title, hint) {
+  return `<div class="empty"><div class="big">${icon}</div>
+    <h2>${title}</h2><div class="muted">${hint}</div></div>`;
+}
+
+// ── Правая колонка ───────────────────────────────────────────────────────
+async function renderAside() {
+  const el = document.getElementById('aside');
+  try {
+    const [health, polls] = await Promise.all([
+      api('/api/health'),
+      api('/api/polls?status=open&limit=3').catch(() => []),
+    ]);
+    el.innerHTML = `
+      <div class="card flat">
+        <h3>Как это работает</h3>
+        <p class="small muted">Вы пишете сообщение сегодня и назначаете дату — сервер
+          хранит его запечатанным и доставит ровно в срок: в личку, на e-mail или на стену.</p>
+      </div>
+      ${polls.length ? `<div class="card flat"><h3>Скоро закроются</h3>
+        ${polls.map(p => `<div style="margin-bottom:10px">
+          <div class="small">🔮 ${esc(p.question)}</div>
+          <div class="small muted">${p.total_votes} голосов · ${relFuture(p.closes_at)}</div>
+        </div>`).join('')}</div>` : ''}
+      <div class="card flat">
+        <h3>Сообщество</h3>
+        <div class="small muted mono">
+          Пользователей: ${health.counters.users}<br>
+          Капсул создано: ${health.counters.messages}<br>
+          Ждут своего часа: ${health.counters.scheduled}<br>
+          Раскрыто постов: ${health.counters.posts}<br>
+          Предсказаний: ${health.counters.polls}
+        </div>
+        <div class="small muted" style="margin-top:8px">
+          Планировщик: ${health.scheduler_running ? '🟢 работает' : '🔴 остановлен'}
+          (${health.scheduler_ticks} тиков)
+        </div>
+      </div>
+      <div class="card flat">
+        <h3>Безопасность</h3>
+        <div class="small muted">🔐 Данные шифруются AES + HMAC<br>
+          🔑 Пароли — Argon2id<br>🕶 Анонимные публикации<br>
+          👻 Режим невидимости профиля</div>
+      </div>`;
+  } catch { el.innerHTML = ''; }
+}
+
+// ── Аутентификация ───────────────────────────────────────────────────────
+function showAuth(mode = 'login') {
+  const isLogin = mode === 'login';
+  const wrap = document.createElement('div');
+  wrap.className = 'modal-backdrop';
+  wrap.onclick = e => { if (e.target === wrap) wrap.remove(); };
+  wrap.innerHTML = `<div class="modal">
+    <h1>${isLogin ? 'Вход' : 'Регистрация'}</h1>
+    <p class="sub">${isLogin ? 'Продолжить в Имморталити'
+      : 'Создайте аккаунт, чтобы писать в будущее'}</p>
+    ${isLogin ? `
+      <label class="field"><span>@handle или e-mail</span>
+        <input type="text" id="aLogin" autocomplete="username"></label>`
+    : `
+      <label class="field"><span>@handle (a-z, 0-9, _)</span>
+        <input type="text" id="aHandle"></label>
+      <label class="field"><span>Отображаемое имя</span>
+        <input type="text" id="aName"></label>
+      <label class="field"><span>E-mail</span>
+        <input type="email" id="aEmail"></label>`}
+    <label class="field"><span>Пароль${isLogin ? '' : ' (мин. 8 символов)'}</span>
+      <input type="password" id="aPass" autocomplete="current-password"></label>
+    <div class="row between" style="margin-top:20px">
+      <button class="btn btn-ghost" id="switchMode">
+        ${isLogin ? 'Создать аккаунт' : 'У меня уже есть аккаунт'}</button>
+      <button class="btn" id="submitAuth">${isLogin ? 'Войти' : 'Зарегистрироваться'}</button>
+    </div></div>`;
+  document.body.appendChild(wrap);
+  wrap.querySelector('#switchMode').onclick = () => {
+    wrap.remove(); showAuth(isLogin ? 'register' : 'login');
+  };
+  wrap.querySelector('#submitAuth').onclick = () => doAuth(mode, wrap);
+  wrap.querySelector('input').focus();
+  wrap.addEventListener('keydown', e => { if (e.key === 'Enter') doAuth(mode, wrap); });
+}
+
+async function doAuth(mode, wrap) {
+  const pass = wrap.querySelector('#aPass').value;
+  try {
+    const body = mode === 'login'
+      ? { login: wrap.querySelector('#aLogin').value.trim(), password: pass }
+      : {
+          handle: wrap.querySelector('#aHandle').value.trim().toLowerCase(),
+          display_name: wrap.querySelector('#aName').value.trim(),
+          email: wrap.querySelector('#aEmail').value.trim(),
+          password: pass,
+        };
+    const res = await api(`/api/auth/${mode}`, { method: 'POST', body });
+    state.me = res.user;
+    wrap.remove();
+    renderAuthArea();
+    toast(`Добро пожаловать, ${res.user.display_name}!`);
+    go('feed');
+  } catch (e) { toast(e.message, true); }
+}
+
+async function logout() {
+  await api('/api/auth/logout', { method: 'POST' }).catch(() => {});
+  state.me = null;
+  renderAuthArea();
+  go('feed');
+}
+
+// ── Поиск людей ──────────────────────────────────────────────────────────
+let searchTimer;
+document.getElementById('searchInput').addEventListener('input', e => {
+  clearTimeout(searchTimer);
+  const q = e.target.value.trim();
+  if (q.length < 2) return;
+  searchTimer = setTimeout(async () => {
+    try {
+      const users = await api(`/api/users/search?q=${encodeURIComponent(q)}`);
+      const main = document.getElementById('main');
+      state.view = 'search'; renderNav();
+      main.innerHTML = `<h1>Результаты поиска</h1>
+        <p class="sub">Найдено: ${users.length}. Скрытые и невидимые профили не показываются.</p>
+        ${users.length ? users.map(u => `<div class="card">
+          <div class="row">${avatar(u)}${authorLine(u, `@${esc(u.handle)}`)}
+            <div class="spacer"></div>
+            <button class="btn btn-outline btn-sm"
+              onclick="go('profile','${esc(u.handle)}')">Профиль</button>
+          </div></div>`).join('')
+        : emptyState('🔍', 'Никого не нашли',
+            'Попробуйте точный @handle или e-mail.')}`;
+    } catch (err) { toast(err.message, true); }
+  }, 350);
+});
+
+VIEWS.search = async (main) => { main.innerHTML = '<div class="empty">Введите запрос в поиске</div>'; };
+
+// ── Старт ────────────────────────────────────────────────────────────────
+(async function init() {
+  try { state.me = await api('/api/auth/me'); } catch { state.me = null; }
+  renderAuthArea();
+  go('feed');
+  // Живое обновление: планировщик мог раскрыть новые капсулы.
+  setInterval(() => { if (state.view === 'feed') go('feed'); }, 60000);
+})();
+</script>
+</body>
+</html>
