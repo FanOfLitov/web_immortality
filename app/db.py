@@ -1,36 +1,36 @@
-"""Подключение к БД и сессии SQLAlchemy."""
+"""Подключение к БД и сессии."""
 from __future__ import annotations
 
-from collections.abc import Iterator
 from contextlib import contextmanager
+from typing import Iterator
 
 from sqlalchemy import create_engine, event
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
 
 from .config import settings
 
-connect_args = {"check_same_thread": False} if settings.database_url.startswith("sqlite") else {}
+_is_sqlite = settings.database_url.startswith("sqlite")
 
 engine = create_engine(
     settings.database_url,
-    connect_args=connect_args,
-    pool_pre_ping=True,
+    echo=False,
     future=True,
+    connect_args={"check_same_thread": False, "timeout": 30} if _is_sqlite else {},
 )
 
 
-@event.listens_for(engine, "connect")
-def _set_sqlite_pragmas(dbapi_connection, _record):  # pragma: no cover - инфраструктура
-    if not settings.database_url.startswith("sqlite"):
-        return
-    cursor = dbapi_connection.cursor()
-    cursor.execute("PRAGMA journal_mode=WAL")       # параллельные чтения
-    cursor.execute("PRAGMA foreign_keys=ON")        # целостность связей
-    cursor.execute("PRAGMA busy_timeout=5000")      # ждём блокировку, а не падаем
-    cursor.close()
+if _is_sqlite:
+
+    @event.listens_for(engine, "connect")
+    def _sqlite_pragmas(dbapi_connection, _record):  # type: ignore[no-untyped-def]
+        cursor = dbapi_connection.cursor()
+        cursor.execute("PRAGMA journal_mode=WAL")
+        cursor.execute("PRAGMA foreign_keys=ON")
+        cursor.execute("PRAGMA busy_timeout=30000")
+        cursor.close()
 
 
-SessionLocal = sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
+SessionLocal = sessionmaker(bind=engine, autoflush=False, expire_on_commit=False, future=True)
 
 
 class Base(DeclarativeBase):
@@ -38,7 +38,7 @@ class Base(DeclarativeBase):
 
 
 def get_db() -> Iterator[Session]:
-    """FastAPI-зависимость: сессия на запрос."""
+    """Зависимость FastAPI."""
     db = SessionLocal()
     try:
         yield db
@@ -48,7 +48,7 @@ def get_db() -> Iterator[Session]:
 
 @contextmanager
 def session_scope() -> Iterator[Session]:
-    """Транзакция для фоновых задач."""
+    """Сессия с коммитом/откатом — для фоновых задач."""
     db = SessionLocal()
     try:
         yield db
@@ -61,6 +61,6 @@ def session_scope() -> Iterator[Session]:
 
 
 def init_db() -> None:
-    from . import models  # noqa: F401  (регистрация моделей в метаданных)
+    from . import models  # noqa: F401  (регистрация моделей)
 
     Base.metadata.create_all(bind=engine)

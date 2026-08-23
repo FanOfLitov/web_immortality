@@ -1,8 +1,7 @@
-"""Отправка почты. Есть SMTP — шлём по-настоящему, нет — пишем в outbox."""
+"""Отправка почты: SMTP или файловый outbox для разработки."""
 from __future__ import annotations
 
 import json
-import logging
 import smtplib
 import uuid
 from datetime import datetime, timezone
@@ -10,28 +9,38 @@ from email.message import EmailMessage
 
 from ..config import settings
 
-logger = logging.getLogger(__name__)
-
 
 class MailError(RuntimeError):
-    """Не удалось доставить письмо — планировщик повторит попытку."""
+    """Не удалось отправить письмо."""
 
 
-def _build_message(to: str, subject: str, body: str) -> EmailMessage:
-    msg = EmailMessage()
-    msg["From"] = settings.mail_from
-    msg["To"] = to
-    msg["Subject"] = subject
-    msg["Date"] = datetime.now(timezone.utc).strftime("%a, %d %b %Y %H:%M:%S +0000")
-    msg.set_content(body)
-    return msg
+def send_email(to: str, subject: str, body: str) -> str:
+    """Отправляет письмо. Без настроенного SMTP пишет JSON в data/outbox."""
+    if not settings.smtp_configured:
+        return _write_to_outbox(to, subject, body)
+
+    message = EmailMessage()
+    message["From"] = settings.mail_from
+    message["To"] = to
+    message["Subject"] = subject
+    message.set_content(body)
+
+    try:
+        with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as smtp:
+            if settings.smtp_use_tls:
+                smtp.starttls()
+            if settings.smtp_user:
+                smtp.login(settings.smtp_user, settings.smtp_password or "")
+            smtp.send_message(message)
+    except (smtplib.SMTPException, OSError) as exc:
+        raise MailError(str(exc)) from exc
+    return "smtp"
 
 
 def _write_to_outbox(to: str, subject: str, body: str) -> str:
-    """Dev-режим: письмо сохраняется файлом, чтобы его можно было проверить."""
     settings.mail_outbox_dir.mkdir(parents=True, exist_ok=True)
-    ts = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
-    path = settings.mail_outbox_dir / f"{ts}-{uuid.uuid4().hex[:8]}.json"
+    stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S")
+    path = settings.mail_outbox_dir / f"{stamp}-{uuid.uuid4().hex[:8]}.json"
     path.write_text(
         json.dumps(
             {
@@ -46,43 +55,28 @@ def _write_to_outbox(to: str, subject: str, body: str) -> str:
         ),
         encoding="utf-8",
     )
-    logger.info("Письмо сохранено в outbox: %s", path.name)
     return str(path)
 
 
-def send_email(to: str, subject: str, body: str) -> str:
-    """Возвращает описание транспорта. Бросает MailError при сбое SMTP."""
-    if not settings.smtp_configured:
-        return f"outbox:{_write_to_outbox(to, subject, body)}"
-
-    msg = _build_message(to, subject, body)
-    try:
-        if settings.smtp_use_tls:
-            with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as server:
-                server.starttls()
-                if settings.smtp_user:
-                    server.login(settings.smtp_user, settings.smtp_password or "")
-                server.send_message(msg)
-        else:
-            with smtplib.SMTP(settings.smtp_host, settings.smtp_port, timeout=20) as server:
-                if settings.smtp_user:
-                    server.login(settings.smtp_user, settings.smtp_password or "")
-                server.send_message(msg)
-    except (smtplib.SMTPException, OSError) as exc:
-        raise MailError(f"SMTP: {exc}") from exc
-    return f"smtp:{settings.smtp_host}"
-
-
-def render_capsule_email(sender_label: str, written_at: datetime, body: str) -> str:
-    """Текст письма-капсулы: подчёркиваем, что оно из прошлого."""
-    written = written_at.strftime("%d.%m.%Y %H:%M UTC")
-    return (
-        "Это капсула времени из Web Immortality.\n"
-        f"Отправитель: {sender_label}\n"
-        f"Написано: {written}\n"
-        f"Доставлено: {datetime.now(timezone.utc).strftime('%d.%m.%Y %H:%M UTC')}\n"
-        "\n"
-        "─────────────────────────────\n"
-        f"{body}\n"
-        "─────────────────────────────\n"
+def render_owner_email(title: str, url: str, sealed_at: datetime, body: str) -> tuple[str, str]:
+    subject = f"Ваша капсула открыта: {title}"
+    text = (
+        f"Капсула «{title}» вскрыта.\n\n"
+        f"Запечатана: {sealed_at:%d.%m.%Y %H:%M} UTC\n"
+        f"Ссылка: {url}\n\n"
+        f"--- Содержимое ---\n{body}\n"
     )
+    return subject, text
+
+
+def render_observer_email(title: str, url: str, owner: str | None, sealed_at: datetime) -> tuple[str, str]:
+    subject = f"Капсула открыта: {title}"
+    who = owner or "Аноним"
+    text = (
+        f"Капсула, за которой вы наблюдали, только что вскрыта.\n\n"
+        f"Название: {title}\n"
+        f"Автор: {who}\n"
+        f"Запечатана: {sealed_at:%d.%m.%Y %H:%M} UTC\n"
+        f"Смотреть: {url}\n"
+    )
+    return subject, text

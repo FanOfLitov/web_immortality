@@ -1,242 +1,229 @@
-"""Pydantic-схемы: валидация входа и форма ответов API."""
+"""Pydantic-схемы запросов и ответов."""
 from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
 
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator
 
 from .config import settings
-from .models import DeliveryStatus, MessageKind, PollStatus, Visibility
+from .models import CapsuleStatus, Privacy, Rank
 
-HANDLE_RE = re.compile(r"^[a-z0-9_]{3,32}$")
+HANDLE_RE = re.compile(r"^[a-z0-9_]{3,40}$")
+
+CATEGORIES = [
+    "predictions",
+    "personal",
+    "family",
+    "sports",
+    "technology",
+    "economy",
+    "society",
+    "other",
+]
 
 
 def _aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=timezone.utc)
 
 
-def _validate_future(value: datetime) -> datetime:
+def validate_open_at(value: datetime) -> datetime:
     value = _aware(value)
     now = datetime.now(timezone.utc)
-    if value <= now + timedelta(seconds=1):
-        raise ValueError("Дата доставки должна быть в будущем")
+    if value <= now + timedelta(seconds=settings.min_future_seconds - 5):
+        raise ValueError("Дата вскрытия должна быть минимум на минуту в будущем")
     if value > now + timedelta(days=settings.max_future_days):
-        raise ValueError(f"Максимальный горизонт — {settings.max_future_days} дней")
+        raise ValueError("Максимальный срок — 100 лет")
     return value
 
 
-# ── Пользователи и аутентификация ───────────────────────────────────────────
-class UserRegister(BaseModel):
-    handle: str = Field(min_length=3, max_length=32)
+# --- Аутентификация ---------------------------------------------------------
+
+class RegisterRequest(BaseModel):
+    handle: str
     email: EmailStr
     password: str = Field(min_length=8, max_length=128)
-    display_name: str = Field(min_length=1, max_length=64)
+    display_name: str | None = Field(default=None, max_length=120)
 
     @field_validator("handle")
     @classmethod
-    def check_handle(cls, v: str) -> str:
+    def _handle(cls, v: str) -> str:
         v = v.strip().lower()
         if not HANDLE_RE.match(v):
-            raise ValueError("Handle: 3-32 символа, только a-z, 0-9 и _")
+            raise ValueError("Логин: 3-40 символов, латиница, цифры, подчёркивание")
         return v
 
 
-class UserLogin(BaseModel):
-    login: str = Field(description="handle или e-mail")
+class LoginRequest(BaseModel):
+    login: str
     password: str
 
 
 class TokenResponse(BaseModel):
     access_token: str
     token_type: str = "bearer"
-    expires_at: datetime
-    user: "UserPublic"
+    user: "UserOut"
 
 
-class PrivacyUpdate(BaseModel):
-    visibility: Visibility | None = None
-    anonymous_by_default: bool | None = None
-    searchable_by_email: bool | None = None
-    allow_messages_from_strangers: bool | None = None
-
-
-class ProfileUpdate(BaseModel):
-    display_name: str | None = Field(default=None, min_length=1, max_length=64)
-    bio: str | None = Field(default=None, max_length=500)
-
-
-class PasswordChange(BaseModel):
-    current_password: str
-    new_password: str = Field(min_length=8, max_length=128)
-
-
-class UserPublic(BaseModel):
-    """Профиль в том виде, в каком его позволено показать смотрящему."""
-
+class UserOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     handle: str
-    display_name: str
-    bio: str | None = None
-    visibility: Visibility
+    display_name: str | None = None
+    email: str | None = None
+    is_vip: bool = False
     created_at: datetime | None = None
-    is_anonymous: bool = False
 
 
-class UserPrivate(UserPublic):
-    id: int
-    email: EmailStr
-    anonymous_by_default: bool
-    searchable_by_email: bool
-    allow_messages_from_strangers: bool
+# --- Капсулы ----------------------------------------------------------------
 
-
-# ── Сообщения ───────────────────────────────────────────────────────────────
-class PollDraft(BaseModel):
-    """Голосование, прикреплённое к капсуле."""
-
-    question: str = Field(min_length=3, max_length=300)
-    options: list[str] = Field(min_length=2, max_length=8)
-    closes_at: datetime | None = None
-    resolves_at: datetime | None = None
-
-    @field_validator("options")
-    @classmethod
-    def check_options(cls, v: list[str]) -> list[str]:
-        cleaned = [o.strip() for o in v if o and o.strip()]
-        if len(cleaned) < 2:
-            raise ValueError("Нужно минимум 2 непустых варианта ответа")
-        if len(set(map(str.lower, cleaned))) != len(cleaned):
-            raise ValueError("Варианты ответа не должны повторяться")
-        return cleaned
-
-
-class MessageCreate(BaseModel):
-    kind: MessageKind
+class CapsuleCreate(BaseModel):
+    title: str = Field(min_length=1, max_length=settings.max_title_length)
     body: str = Field(min_length=1, max_length=settings.max_body_length)
-    deliver_at: datetime
-    subject: str | None = Field(default=None, max_length=200)
-    topic: str | None = Field(default=None, max_length=40)
-    recipient_handle: str | None = None
-    recipient_email: EmailStr | None = None
-    is_anonymous: bool | None = None
-    poll: PollDraft | None = None
+    open_at: datetime
+    privacy: Privacy = Privacy.PUBLIC
+    owner_name: str | None = Field(default=None, max_length=120)
+    notify_email: EmailStr | None = None
+    category: str | None = None
+    image_path: str | None = Field(default=None, max_length=255)
+    dogecoin_protected: bool = False
 
-    @field_validator("deliver_at")
+    @field_validator("open_at")
     @classmethod
-    def check_deliver_at(cls, v: datetime) -> datetime:
-        return _validate_future(v)
+    def _open_at(cls, v: datetime) -> datetime:
+        return validate_open_at(v)
 
-    @model_validator(mode="after")
-    def check_recipient(self) -> "MessageCreate":
-        if self.kind == MessageKind.DIRECT and not self.recipient_handle:
-            raise ValueError("Для личного сообщения укажите recipient_handle")
-        if self.kind == MessageKind.EMAIL and not self.recipient_email:
-            raise ValueError("Для письма укажите recipient_email")
-        if self.recipient_handle:
-            self.recipient_handle = self.recipient_handle.strip().lstrip("@").lower()
-        if self.poll:
-            deliver = _aware(self.deliver_at)
-            closes = _aware(self.poll.closes_at) if self.poll.closes_at else deliver
-            if closes < datetime.now(timezone.utc):
-                raise ValueError("Голосование не может закрываться в прошлом")
-            self.poll.closes_at = closes
-            if self.poll.resolves_at:
-                resolves = _aware(self.poll.resolves_at)
-                if resolves < closes:
-                    raise ValueError("Разрешение исхода должно быть не раньше закрытия голосования")
-                self.poll.resolves_at = resolves
-        return self
+    @field_validator("category")
+    @classmethod
+    def _category(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        v = v.strip().lower()
+        if v not in CATEGORIES:
+            raise ValueError(f"Категория должна быть одной из: {', '.join(CATEGORIES)}")
+        return v
+
+    @field_validator("title", "body")
+    @classmethod
+    def _not_blank(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Поле не может быть пустым")
+        return v.strip()
 
 
-class MessageOut(BaseModel):
-    public_id: str
-    kind: MessageKind
-    status: DeliveryStatus
-    topic: str | None
-    subject: str | None
-    # Тело скрыто до момента доставки — «капсула запечатана».
-    body: str | None
-    sender: UserPublic | None
-    recipient_handle: str | None
-    recipient_email: str | None
-    is_anonymous: bool
-    created_at: datetime
-    deliver_at: datetime
-    delivered_at: datetime | None
-    read_at: datetime | None
+class CapsuleOut(BaseModel):
+    slug: str
+    title: str
+    body: str | None = None          # None, пока капсула запечатана
     is_sealed: bool
-    poll: "PollOut | None" = None
-
-
-# ── Голосования ─────────────────────────────────────────────────────────────
-class PollOptionOut(BaseModel):
-    id: int
-    text: str
-    votes: int
-    share: float
-    is_correct: bool | None = None
-
-
-class PollOut(BaseModel):
-    public_id: str
-    question: str
-    topic: str | None
-    status: PollStatus
-    author: UserPublic | None
-    options: list[PollOptionOut]
-    total_votes: int
-    closes_at: datetime
-    resolves_at: datetime | None
-    created_at: datetime
-    my_vote_option_id: int | None = None
-    my_vote_is_correct: bool | None = None
-
-
-class VoteCreate(BaseModel):
-    option_id: int
-    is_anonymous: bool | None = None
-
-
-class PollResolve(BaseModel):
-    correct_option_id: int
-
-
-# ── Посты и лента ───────────────────────────────────────────────────────────
-class PostOut(BaseModel):
-    public_id: str
-    body: str
-    topic: str | None
-    author: UserPublic | None
-    is_anonymous: bool
-    written_at: datetime
-    published_at: datetime
-    time_gap_days: float
+    status: CapsuleStatus
+    privacy: Privacy
+    owner_name: str | None = None
+    owner_handle: str | None = None
+    category: str | None = None
+    image_url: str | None = None
+    sealed_at: datetime
+    open_at: datetime
+    opened_at: datetime | None = None
+    seconds_remaining: int
     views: int
-    likes: int
-    poll: PollOut | None = None
+    observer_count: int
+    rank: Rank
+    is_featured: bool
+    dogecoin_protected: bool
+    can_manage: bool = False
+    comment_count: int = 0
 
 
-class FeedItem(BaseModel):
-    post: PostOut
-    score: float
-    reasons: list[str]
-
-
-class FeedResponse(BaseModel):
-    items: list[FeedItem]
+class CapsuleListOut(BaseModel):
+    items: list[CapsuleOut]
     total: int
+    limit: int
+    offset: int
 
 
-class WallPostCreate(BaseModel):
-    """Публикация сразу, без ожидания (для быстрой записи на стену)."""
+class CapsuleCreated(BaseModel):
+    slug: str
+    url: str
+    open_at: datetime
+    manage_token: str | None = None
 
-    body: str = Field(min_length=1, max_length=settings.max_body_length)
-    topic: str | None = Field(default=None, max_length=40)
-    is_anonymous: bool | None = None
-    poll: PollDraft | None = None
+
+class ObserverCreate(BaseModel):
+    email: EmailStr
+
+
+class ObserverResult(BaseModel):
+    observing: bool
+    observer_count: int
+    rank: Rank
+
+
+class CommentCreate(BaseModel):
+    author_name: str = Field(min_length=1, max_length=80)
+    body: str = Field(min_length=1, max_length=4000)
+
+    @field_validator("author_name", "body")
+    @classmethod
+    def _strip(cls, v: str) -> str:
+        if not v.strip():
+            raise ValueError("Поле не может быть пустым")
+        return v.strip()
+
+
+class CommentOut(BaseModel):
+    id: int
+    author_name: str
+    body: str
+    created_at: datetime
+
+
+# --- Витрины и статистика ---------------------------------------------------
+
+class TimelineDay(BaseModel):
+    date: str
+    count: int
+
+
+class StatsOut(BaseModel):
+    total: int
+    sealed: int
+    opened: int
+    observers: int
+
+
+class HomeOut(BaseModel):
+    stats: StatsOut
+    timeline: list[TimelineDay]
+    recent: list[CapsuleOut]
+    featured: list[CapsuleOut]
+
+
+# --- Блог и контакты --------------------------------------------------------
+
+class BlogPostOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    slug: str
+    title: str
+    excerpt: str
+    body: str | None = None
+    image_path: str | None = None
+    published_at: datetime
+
+
+class ContactCreate(BaseModel):
+    name: str = Field(min_length=1, max_length=120)
+    email: EmailStr
+    subject: str = Field(min_length=1, max_length=200)
+    body: str = Field(min_length=1, max_length=5000)
+    captcha_id: str
+    captcha_answer: int
+
+
+class CaptchaOut(BaseModel):
+    captcha_id: str
+    question: str
 
 
 TokenResponse.model_rebuild()
-MessageOut.model_rebuild()

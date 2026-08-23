@@ -1,201 +1,308 @@
-"""Наполняет базу демо-данными: пользователи, посты из прошлого, предсказания.
+"""Наполнение базы демо-данными: блог, публичные капсулы, наблюдатели, комментарии.
 
-Запуск:  python seed_demo.py  (сервер при этом может быть запущен)
+Запуск:  .venv/bin/python seed_demo.py [--reset]
 """
 from __future__ import annotations
 
 import random
+import sys
 from datetime import datetime, timedelta, timezone
 
-from sqlalchemy import select
+from sqlalchemy import delete, select
 
-from app.crypto import blind_index, hash_password, random_token
+from app.crypto import blind_index, capsule_slug
 from app.db import init_db, session_scope
 from app.models import (
-    DeliveryStatus,
-    Message,
-    MessageKind,
-    Poll,
-    PollOption,
-    PollStatus,
-    Post,
-    User,
-    Visibility,
-    Vote,
+    BlogPost,
+    Capsule,
+    CapsuleStatus,
+    Comment,
+    Observer,
+    Privacy,
 )
 
-PASSWORD = "demo-pass-123"
+NOW = datetime.now(timezone.utc)
+random.seed(20140901)
 
-PEOPLE = [
-    ("anna", "anna@example.com", "Анна Петрова", Visibility.PUBLIC, False),
-    ("maks", "maks@example.com", "Максим Орлов", Visibility.PUBLIC, False),
-    ("lera", "lera@example.com", "Валерия Ким", Visibility.PUBLIC, True),
-    ("ghost", "ghost@example.com", "Тень", Visibility.INVISIBLE, True),
-    ("igor", "igor@example.com", "Игорь Соколов", Visibility.CONTACTS, False),
+
+BLOG_POSTS = [
+    (
+        "why-people-write-to-the-future",
+        "Зачем люди пишут письма в будущее",
+        "Тысячи лет назад послания замуровывали в фундаменты храмов. Сегодня их шифруют и ставят на таймер.",
+        "[b]Первая капсула времени[/b] в современном понимании была заложена в 1938 году на Всемирной "
+        "выставке в Нью-Йорке — её условились вскрыть через пять тысяч лет.\n\n"
+        "Мотивы с тех пор не изменились. Человек хочет убедиться, что его сегодняшние мысли имеют вес; "
+        "хочет проверить себя — сбудется ли прогноз; хочет поговорить с тем, кем станет через десять лет.\n\n"
+        "Цифровая капсула добавляет к этому то, чего не было у бетонного ящика: [i]точность[/i]. "
+        "Письмо придёт ровно в назначенную минуту, а не когда о нём вспомнят потомки.",
+    ),
+    (
+        "how-accurate-are-predictions",
+        "Насколько точны предсказания пользователей",
+        "Мы посмотрели на вскрытые капсулы с прогнозами и посчитали, как часто авторы оказываются правы.",
+        "Краткосрочные прогнозы на один-два года сбываются примерно в [b]67 %[/b] случаев. "
+        "Стоит растянуть горизонт до пяти лет и больше — и точность падает до [b]34 %[/b].\n\n"
+        "По темам картина ещё интереснее:\n"
+        "Спорт — 78 %. Технологии — 65 %. Личные цели — 52 %. Экономика — 41 %.\n\n"
+        "Вывод простой: человек неплохо предсказывает то, где правила известны и число исходов ограничено, "
+        "и почти не предсказывает то, что зависит от решений миллионов других людей.",
+    ),
+    (
+        "letters-to-children",
+        "Письма детям, которые прочитают их взрослыми",
+        "Самая частая приватная капсула — не предсказание, а обращение родителя к ребёнку.",
+        "Такие капсулы почти всегда приватные: ссылку отдают лично, иногда записывают на бумаге и кладут "
+        "в конверт «вскрыть на восемнадцатилетие».\n\n"
+        "Несколько наблюдений от тех, кто уже так сделал:\n"
+        "[b]Пишите конкретно.[/b] Через пятнадцать лет ценность имеет деталь, а не абстрактное напутствие.\n"
+        "[b]Добавьте дату и контекст.[/b] Сколько стоил хлеб, о чём спорили в новостях, какая была погода.\n"
+        "[b]Не пугайтесь пафоса.[/b] Читателю будет не смешно — ему будет важно.",
+    ),
+    (
+        "how-we-encrypt-capsules",
+        "Как устроено шифрование капсул",
+        "Что именно лежит у нас в базе, пока капсула ждёт своей даты, и почему мы не можем её прочитать раньше.",
+        "Заголовок, текст, имя автора и адреса почты хранятся зашифрованными: [b]Fernet[/b] поверх ключа, "
+        "выведенного функцией HKDF из мастер-секрета сервера.\n\n"
+        "Поиск по e-mail работает через [i]слепой индекс[/i] — HMAC-SHA256 от нормализованного адреса. "
+        "Это позволяет находить дубликаты наблюдателей, не храня сам адрес в открытом виде.\n\n"
+        "Пока капсула запечатана, API физически не отдаёт поле с текстом: оно вырезается на уровне сериализации, "
+        "а не прячется в интерфейсе. Пароли аккаунтов хешируются Argon2id.",
+    ),
+    (
+        "one-hour-capsules",
+        "Капсулы на один час: неожиданный сценарий",
+        "Мы думали, что минимальный срок в час никому не нужен. Оказалось, это один из самых популярных пресетов.",
+        "Люди используют часовые капсулы как способ зафиксировать решение до того, как узнают результат: "
+        "ставка на матч, ответ на собеседовании, догадка о результате голосования.\n\n"
+        "Это честная форма спора с самим собой: текст запечатан, изменить его нельзя, и через час "
+        "видно, что именно ты думал до того, как всё стало очевидным.",
+    ),
+    (
+        "public-timeline",
+        "Что происходит с публичной капсулой после вскрытия",
+        "Короткая заметка о том, как капсула попадает в общую ленту и почему это работает именно так.",
+        "До даты вскрытия публичная капсула видна в календаре ближайших открытий — но только как "
+        "счётчик на нужном дне. Ни заголовка, ни текста.\n\n"
+        "В момент вскрытия планировщик меняет статус, рассылает письма автору и всем наблюдателям, "
+        "и капсула появляется в разделе «Открытые». С этого момента её можно комментировать.\n\n"
+        "Приватные капсулы через эту процедуру не проходят: письма уходят, но в ленту капсула не попадает никогда.",
+    ),
 ]
 
-# (текст, тема, дней назад написано, дней назад раскрыто, анонимно)
-POSTS = [
-    ("Поставил 5000 на то, что наши выйдут в финал. Если читаешь это — значит, всё уже решилось. "
-     "Надеюсь, я не зря продал велосипед.", "спорт", 420, 1, False),
-    ("Пишу себе в будущее: если через год я всё ещё работаю в этом офисе — уволься немедленно. "
-     "Ты сам знаешь, что прав.", "карьера", 380, 0, False),
-    ("Сегодня купил биткоин по цене чашки кофе. Через 10 лет посмеёмся вместе.", "финансы", 3650, 2, False),
-    ("Я так и не сказал ей, что чувствую. Пусть эта капсула откроется, когда станет не страшно.",
-     "любовь", 200, 0, True),
-    ("Прогноз: через год я пробегу марафон. Сейчас не могу подняться на пятый этаж без одышки.",
-     "спорт", 366, 1, False),
-    ("Мама сказала: «Всё наладится». Оставляю это себе на чёрный день.", "жизнь", 900, 3, False),
-    ("Ставка дня: команда-аутсайдер возьмёт кубок. Коэффициент 12.5, ставлю зарплату.",
-     "спорт", 500, 0, True),
+
+OPENED_CAPSULES = [
+    (
+        "Кто выиграет чемпионат 2024 года",
+        "sports",
+        "Мой прогноз: финал возьмут в трёх партиях, а MVP станет игрок, которого сейчас держат на скамейке.\n\n"
+        "Пишу это в баре после четвертьфинала, все вокруг уверены в фаворите. [b]Я — нет.[/b]",
+        "Игорь",
+        18,
+        41,
+    ),
+    (
+        "Через год у меня будет свой проект",
+        "personal",
+        "Цель: к этой дате уйти с найма и жить на доход от собственного продукта.\n\n"
+        "Что я сделаю: каждый вечер два часа на разработку, каждую субботу — разговор с потенциальным клиентом.\n"
+        "Как пойму, что достиг: тридцать платящих пользователей.",
+        "Аноним",
+        6,
+        88,
+    ),
+    (
+        "Prediction: AI assistants in every browser",
+        "technology",
+        "By the time this opens, writing code without an assistant will feel like writing email without spellcheck.\n\n"
+        "I am typing this on a laptop that overheats when I open twelve tabs. Let us see how that ages.",
+        "Marta",
+        27,
+        63,
+    ),
+    (
+        "Письмо себе на тридцатилетие",
+        "personal",
+        "Привет. Если ты это читаешь, значит, всё получилось хотя бы наполовину.\n\n"
+        "Помни, что в этот момент ты боялся сменить работу, боялся переезда и боялся сказать вслух, "
+        "чего на самом деле хочешь. [i]Интересно, чего ты боишься сейчас.[/i]",
+        "Аноним",
+        3,
+        120,
+    ),
+    (
+        "Экономический прогноз на конец года",
+        "economy",
+        "Прогноз: ключевая ставка окажется выше, чем ждёт консенсус, а рынок жилья замрёт до весны.\n\n"
+        "Сегодня все уверены в обратном. Проверим.",
+        "Дмитрий",
+        11,
+        35,
+    ),
+    (
+        "A note to whoever finds this",
+        "society",
+        "I am writing this on an ordinary Tuesday. Nothing historic happened today, and that is exactly the point.\n\n"
+        "Ordinary days are what the future forgets first. Bread cost a little too much, the bus was late, "
+        "and the news argued about something that will sound absurd to you.",
+        "Anonymous",
+        44,
+        17,
+    ),
+    (
+        "Наша команда доживёт до релиза",
+        "technology",
+        "Мы начали три месяца назад вчетвером. К моменту вскрытия капсулы либо будет релиз, либо не будет нас.\n\n"
+        "Ставлю на релиз.",
+        "Команда Skyline",
+        9,
+        52,
+    ),
+    (
+        "Семейный рецепт, который нельзя потерять",
+        "family",
+        "Бабушка диктовала по телефону, я записывал в спешке. Кладу сюда, чтобы через год не искать по блокнотам.\n\n"
+        "Тесто, начинка, полтора часа при ста восьмидесяти. Остальное — на глаз, как она и говорила.",
+        "Аноним",
+        2,
+        9,
+    ),
 ]
 
-POLLS = [
-    ("Кто выиграет финал чемпионата?", ["Спартак", "Зенит", "ЦСКА", "Ничья"], "спорт", 5, None),
-    ("Будет ли биткоин дороже 200 тысяч долларов к концу года?", ["Да", "Нет"], "финансы", 12, None),
-    ("Полечу ли я в отпуск в этом году?", ["Полечу", "Останусь дома"], "жизнь", -3, 0),
-    ("Сдам ли я экзамен с первого раза?", ["Сдам", "Провалю"], "учёба", -10, 0),
+
+UPCOMING_CAPSULES = [
+    ("Прогноз на следующий сезон", "sports", "Запечатано до конца сезона.", "Игорь", timedelta(hours=6), 4, False),
+    ("Will remote work survive?", "society", "A prediction about offices.", "Marta", timedelta(days=1, hours=3), 12, True),
+    ("Мой план на год", "personal", "Личные цели по SMART.", "Аноним", timedelta(days=2), 1, False),
+    ("Курс через двенадцать месяцев", "economy", "Ставлю цифру и жду.", "Дмитрий", timedelta(days=4, hours=8), 23, True),
+    ("技術 forecast 2031", "technology", "Long-horizon prediction.", "Anonymous", timedelta(days=6), 7, False),
+    ("Письмо дочери на выпускной", "family", "Приватное письмо.", "Аноним", timedelta(days=9), 0, False),
+    ("Что станет с городом", "society", "Прогноз о районе, где я вырос.", "Пётр", timedelta(days=14), 31, False),
+    ("Ten-year fitness bet", "personal", "A bet with my brother.", "Alex", timedelta(days=21), 55, True),
+    ("Итоги десятилетия", "predictions", "Пять предсказаний сразу.", "Аноним", timedelta(days=40), 104, True),
+    ("Капсула на сто лет", "other", "Для тех, кто будет после нас.", "Аноним", timedelta(days=95), 8, False),
+    ("Прогноз погоды на завтра", "other", "Шуточная капсула.", "Аноним", timedelta(hours=20), 0, False),
+    ("Startup post-mortem", "technology", "Sealed until the anniversary.", "Anonymous", timedelta(days=3), 5, False),
 ]
 
 
-def now() -> datetime:
-    return datetime.now(timezone.utc)
+COMMENTS = [
+    ("Сергей", "Не угадал, но рассуждение красивое."),
+    ("Аноним", "Наткнулся случайно и залип на полчаса."),
+    ("Marta", "This aged surprisingly well."),
+    ("Ольга", "Спасибо, что оставили это здесь."),
+    ("Иван", "Через год перечитаю снова."),
+]
 
 
-def seed() -> None:
-    init_db()
-    random.seed(42)
+def wipe(db) -> None:
+    db.execute(delete(Comment))
+    db.execute(delete(Observer))
+    db.execute(delete(Capsule))
+    db.execute(delete(BlogPost))
 
-    with session_scope() as db:
-        if db.scalar(select(User).where(User.handle == "anna")):
-            print("Демо-данные уже есть. Удалите data/immortality.db для пересоздания.")
-            return
 
-        users: dict[str, User] = {}
-        for handle, email, name, visibility, anon in PEOPLE:
-            user = User(
-                handle=handle,
+def seed_blog(db) -> int:
+    created = 0
+    for i, (slug, title, excerpt, body) in enumerate(BLOG_POSTS):
+        if db.scalar(select(BlogPost).where(BlogPost.slug == slug)):
+            continue
+        db.add(
+            BlogPost(
+                slug=slug,
+                title=title,
+                excerpt=excerpt,
+                body=body,
+                published_at=NOW - timedelta(days=6 * i + 2),
+            )
+        )
+        created += 1
+    return created
+
+
+def add_observers(db, capsule: Capsule, count: int) -> None:
+    for i in range(count):
+        email = f"observer{i}.{capsule.slug[:6]}@example.com"
+        db.add(
+            Observer(
+                capsule_id=capsule.id,
                 email_index=blind_index(email),
                 email_encrypted=email,
-                display_name_encrypted=name,
-                bio_encrypted=f"Пишу письма в будущее с {now().year - 1} года.",
-                password_hash=hash_password(PASSWORD),
-                visibility=visibility,
-                anonymous_by_default=anon,
-                created_at=now() - timedelta(days=random.randint(100, 900)),
-            )
-            db.add(user)
-            users[handle] = user
-        db.flush()
-
-        handles = list(users)
-
-        # Раскрытые посты «из прошлого».
-        created_posts: list[Post] = []
-        for i, (body, topic, written_ago, published_ago, anon) in enumerate(POSTS):
-            author = users[handles[i % len(handles)]]
-            written = now() - timedelta(days=written_ago)
-            published = now() - timedelta(days=published_ago, hours=random.randint(0, 20))
-            msg = Message(
-                public_id=random_token(9),
-                sender_id=author.id,
-                kind=MessageKind.WALL,
-                body_encrypted=body,
-                topic=topic,
-                is_anonymous=anon,
-                created_at=written,
-                deliver_at=published,
-                delivered_at=published,
-                status=DeliveryStatus.DELIVERED,
-            )
-            db.add(msg)
-            db.flush()
-            post = Post(
-                public_id=random_token(9),
-                message_id=msg.id,
-                author_id=author.id,
-                body_encrypted=body,
-                topic=topic,
-                is_anonymous=anon,
-                written_at=written,
-                published_at=published,
-                views=random.randint(5, 300),
-                likes=random.randint(0, 40),
-            )
-            db.add(post)
-            created_posts.append(post)
-        db.flush()
-
-        # Голосования-предсказания на части постов.
-        for i, (question, options, topic, closes_in_days, resolved_index) in enumerate(POLLS):
-            post = created_posts[i]
-            poll = Poll(
-                public_id=random_token(9),
-                author_id=post.author_id,
-                post_id=post.id,
-                question_encrypted=question,
-                topic=topic,
-                is_anonymous=post.is_anonymous,
-                created_at=post.published_at,
-                closes_at=now() + timedelta(days=closes_in_days),
-                status=PollStatus.OPEN if closes_in_days > 0 else PollStatus.LOCKED,
-            )
-            db.add(poll)
-            db.flush()
-
-            option_rows = []
-            for position, text in enumerate(options):
-                row = PollOption(poll_id=poll.id, position=position, text_encrypted=text)
-                db.add(row)
-                option_rows.append(row)
-            db.flush()
-
-            # Голоса от разных пользователей.
-            voters = random.sample(handles, k=min(len(handles), random.randint(2, 4)))
-            for handle in voters:
-                choice = random.choice(option_rows)
-                db.add(Vote(poll_id=poll.id, option_id=choice.id, user_id=users[handle].id))
-                choice.votes += 1
-                poll.total_votes += 1
-
-            if resolved_index is not None:
-                correct = option_rows[resolved_index]
-                poll.status = PollStatus.RESOLVED
-                poll.correct_option_id = correct.id
-                poll.resolves_at = now() - timedelta(days=1)
-                for vote in db.scalars(select(Vote).where(Vote.poll_id == poll.id)):
-                    vote.is_correct = vote.option_id == correct.id
-
-        # Запечатанные капсулы, которые раскроются в ближайшие минуты — видно, как работает планировщик.
-        db.add(
-            Message(
-                public_id=random_token(9),
-                sender_id=users["anna"].id,
-                kind=MessageKind.WALL,
-                body_encrypted="Эта капсула раскрылась прямо у вас на глазах — привет из недавнего прошлого!",
-                topic="жизнь",
-                created_at=now() - timedelta(days=30),
-                deliver_at=now() + timedelta(seconds=90),
-                status=DeliveryStatus.SCHEDULED,
+                notified_at=NOW if capsule.status is CapsuleStatus.OPENED else None,
             )
         )
-        db.add(
-            Message(
-                public_id=random_token(9),
-                sender_id=users["maks"].id,
-                kind=MessageKind.DIRECT,
-                recipient_user_id=users["anna"].id,
-                subject_encrypted="Через год",
-                body_encrypted="Аня, если ты это читаешь — значит, год прошёл. Как оно там?",
-                created_at=now(),
-                deliver_at=now() + timedelta(days=365),
-                status=DeliveryStatus.SCHEDULED,
-            )
-        )
+    capsule.observer_count = count
 
-    print("Демо-данные созданы.")
-    print(f"Пользователи: {', '.join(h for h, *_ in PEOPLE)} — пароль у всех: {PASSWORD}")
+
+def seed_capsules(db) -> tuple[int, int]:
+    opened = 0
+    for i, (title, category, body, owner, observers, days_ago) in enumerate(OPENED_CAPSULES):
+        open_at = NOW - timedelta(days=days_ago, hours=random.randint(0, 20))
+        capsule = Capsule(
+            slug=capsule_slug(),
+            title=title,
+            body=body,
+            owner_name=owner,
+            category=category,
+            privacy=Privacy.PUBLIC,
+            status=CapsuleStatus.OPENED,
+            sealed_at=open_at - timedelta(days=random.randint(30, 400)),
+            open_at=open_at,
+            opened_at=open_at,
+            is_featured=i < 2,
+            views=random.randint(40, 900),
+        )
+        db.add(capsule)
+        db.flush()
+        add_observers(db, capsule, observers)
+
+        for author, text in random.sample(COMMENTS, random.randint(0, 3)):
+            db.add(
+                Comment(
+                    capsule_id=capsule.id,
+                    author_name=author,
+                    body=text,
+                    created_at=open_at + timedelta(hours=random.randint(1, 200)),
+                )
+            )
+        opened += 1
+
+    sealed = 0
+    for title, category, body, owner, delta, observers, featured in UPCOMING_CAPSULES:
+        private = "дочери" in title
+        capsule = Capsule(
+            slug=capsule_slug(),
+            title=title,
+            body=body,
+            owner_name=owner,
+            category=category,
+            privacy=Privacy.PRIVATE if private else Privacy.PUBLIC,
+            status=CapsuleStatus.SEALED,
+            sealed_at=NOW - timedelta(days=random.randint(1, 60)),
+            open_at=NOW + delta,
+            is_featured=featured,
+            views=random.randint(5, 200),
+        )
+        db.add(capsule)
+        db.flush()
+        add_observers(db, capsule, observers)
+        sealed += 1
+
+    return opened, sealed
+
+
+def main() -> None:
+    reset = "--reset" in sys.argv
+    init_db()
+    with session_scope() as db:
+        if reset:
+            wipe(db)
+        posts = seed_blog(db)
+        opened, sealed = seed_capsules(db)
+
+    print(f"Добавлено: постов блога {posts}, вскрытых капсул {opened}, запечатанных {sealed}")
 
 
 if __name__ == "__main__":
-    seed()
+    main()
