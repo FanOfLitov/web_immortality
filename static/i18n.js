@@ -1,7 +1,7 @@
 /* Словари RU/EN. Ключи плоские, доступ через t('key'). */
 window.I18N = {
   ru: {
-    'brand': 'The Time Capsule',
+    'brand': 'Immortality',
     'nav.home': 'Главная',
     'nav.create': 'Создать',
     'nav.opened': 'Открытые',
@@ -174,7 +174,7 @@ window.I18N = {
   },
 
   en: {
-    'brand': 'The Time Capsule',
+    'brand': 'Immortality',
     'nav.home': 'Home',
     'nav.create': 'Create',
     'nav.opened': 'Opened',
@@ -349,14 +349,14 @@ window.I18N = {
 
 window.ABOUT_TEXT = {
   ru: [
-    ['Что это', 'The Time Capsule — сервис цифровых капсул времени. Вы пишете сообщение сегодня, выбираете дату — от одного часа до ста лет вперёд — и запечатываете его. До назначенного момента текст не показывается никому: он лежит в базе в зашифрованном виде, а API отдаёт только название и обратный отсчёт.'],
+    ['Что это', '{{BRAND}} — сервис цифровых капсул времени. Вы пишете сообщение сегодня, выбираете дату — от одного часа до ста лет вперёд — и запечатываете его. До назначенного момента текст не показывается никому: он лежит в базе в зашифрованном виде, а API отдаёт только название и обратный отсчёт.'],
     ['Регистрация не нужна', 'Капсулу можно создать анонимно. После запечатывания вы получаете уникальную ссылку — она и есть ключ к капсуле. Аккаунт нужен только тем, кто хочет видеть все свои капсулы в одном списке.'],
     ['Наблюдатели', 'Любой человек, открывший ссылку, может оставить свой e-mail и стать наблюдателем. В момент вскрытия всем наблюдателям уходит письмо. Чем больше наблюдателей, тем выше ранг капсулы: пыль, камень, бронза, серебро, золото.'],
     ['Публичные и приватные', 'Публичные капсулы после вскрытия попадают в общую ленту и календарь ближайших открытий. Приватные не появляются нигде — к ним ведёт только прямая ссылка.'],
     ['Как хранятся данные', 'Название, текст, имя автора и адреса почты шифруются в базе алгоритмом Fernet (AES-128-CBC с проверкой целостности HMAC-SHA256). Поиск по e-mail работает через слепой индекс, поэтому сам адрес в открытом виде нигде не лежит. Пароли хешируются Argon2id.']
   ],
   en: [
-    ['What this is', 'The Time Capsule is a digital time capsule service. You write a message today, pick a date — from one hour to a hundred years ahead — and seal it. Until that moment nobody can read it: the text is stored encrypted and the API returns only the title and a countdown.'],
+    ['What this is', '{{BRAND}} is a digital time capsule service. You write a message today, pick a date — from one hour to a hundred years ahead — and seal it. Until that moment nobody can read it: the text is stored encrypted and the API returns only the title and a countdown.'],
     ['No registration required', 'Capsules can be created anonymously. Once sealed you get a unique URL — that link is the key. An account is only useful if you want all your capsules in one list.'],
     ['Observers', 'Anyone who opens the link can leave their email and become an observer. When the capsule unseals, every observer receives a notification. The more observers, the higher the capsule rank: dust, stone, bronze, silver, gold.'],
     ['Public and private', 'Public capsules join the shared timeline and the calendar of upcoming openings once unsealed. Private ones are never listed — only the direct link leads to them.'],

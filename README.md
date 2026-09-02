@@ -1,4 +1,4 @@
-# The Time Capsule
+# Immortality (клон The Time Capsule)
 
 Клон сервиса цифровых капсул времени [app.thetimecapsule.org](https://app.thetimecapsule.org),
 написанный с нуля на Python. Пользователь пишет сообщение сегодня, выбирает дату вскрытия —
@@ -124,7 +124,7 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 ### Тесты
 
 ```bash
-.venv/bin/python -m pytest -q      # Linux/macOS, 27 passed
+.venv/bin/python -m pytest -q      # Linux/macOS, 30 passed
 .\.venv\Scripts\python.exe -m pytest -q   # Windows
 ```
 
@@ -136,6 +136,34 @@ Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
 | `source : Имя "source" не распознано` | `source` — команда bash. В PowerShell активируют через `.\.venv\Scripts\Activate.ps1`, а на Windows вообще достаточно `py run.py`. |
 | `ModuleNotFoundError: No module named 'fastapi'` | Пакеты поставились в глобальный Python, потому что venv не был активирован. Либо активируйте его, либо запускайте `python run.py`. |
 | `python3` не найден | На Windows команда называется `py` (или `python`). |
+
+---
+
+## Переименование сайта (бренд)
+
+Название сервиса живёт **в одном месте** — в настройках. `static/index.html` — это шаблон:
+бэкенд подставляет в него `{{BRAND}}`, `{{TAGLINE}}` и `{{VER}}` при каждой отдаче страницы.
+
+```bash
+# .env
+IMMORTALITY_APP_NAME=Immortality        # <title>, шапка, подвал, About/FAQ, Swagger
+# IMMORTALITY_BRAND=Immortality         # если в UI нужно имя, отличное от app_name
+# IMMORTALITY_TAGLINE=запечатай будущее # подпись в <title>
+```
+
+После правки `.env` — перезапустить `python run.py`. Отдельно править `index.html`
+или `static/i18n.js` не нужно: `t('brand')` в шаблоне и текст About/FAQ подхватывают
+значение из настроек (`{{BRAND}}`).
+
+Почему раньше правка `index.html` «не работала»:
+
+1. Надписи в шапке и подвале помечены `data-i18n="brand"` — их на каждом рендере
+   перезаписывает `static/i18n.js`, а `document.title` собирает `static/app.js`.
+2. Браузер держит в кэше и `index.html`, и `/static/*.js`. Теперь HTML отдаётся с
+   `cache-control: no-cache`, а к ссылкам на статику добавлен `?v=<хэш статики>`,
+   который меняется при любой правке в `static/`. Если после перезапуска всё ещё
+   видно старое название — сделайте жёсткое обновление: **Ctrl+F5** (Windows) или
+   **Shift+Reload** (Firefox).
 
 ---
 
@@ -208,11 +236,11 @@ app/
   services/            capsules.py, scheduler.py, mailer.py, captcha.py, security.py
   main.py              приложение, middleware, SPA-маршруты
 static/
-  index.html           каркас SPA
+  index.html           каркас SPA (шаблон: BRAND / TAGLINE / VER подставляет бэкенд)
   app.js               роутер, мастер создания, страницы, BBCode-рендер
   i18n.js              словари RU/EN, тексты About/FAQ, шаблоны предсказаний
   styles.css           тёмная изумрудная тема
-tests/                 27 тестов: капсулы, наблюдатели, витрины, блог, капча
+tests/                 30 тестов: капсулы, наблюдатели, витрины, блог, капча
 seed_demo.py           демо-данные: блог, вскрытые и запечатанные капсулы
 run.py               универсальный запуск: venv + зависимости + uvicorn (Win/Linux/macOS)
 ```

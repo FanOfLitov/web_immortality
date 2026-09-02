@@ -1,20 +1,25 @@
 <!DOCTYPE html>
+<!--
+  ВНИМАНИЕ: это шаблон. Плейсхолдеры BRAND / TAGLINE / VER подставляет бэкенд
+  (app/main.py: render_index). Название сайта меняется в .env — IMMORTALITY_APP_NAME,
+  а не здесь: надписи с data-i18n всё равно перезапишет static/i18n.js + app.js.
+-->
 <html lang="ru">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>The Time Capsule — запечатай будущее</title>
+<title>{{BRAND}} — {{TAGLINE}}</title>
 <meta name="description" content="Цифровые капсулы времени: сообщения, предсказания и воспоминания, которые откроются в будущем. От 1 часа до 100 лет.">
-<link rel="stylesheet" href="/static/styles.css">
+<link rel="stylesheet" href="/static/styles.css?v={{VER}}">
 <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><text y='26' font-size='26'>⏳</text></svg>">
 </head>
-<body>
+<body data-brand="{{BRAND}}">
 
 <header class="topbar">
   <div class="topbar-inner">
     <a class="brand" href="/" data-link>
       <span class="brand-mark">⏳</span>
-      <span data-i18n="brand">The Time Capsule</span>
+      <span data-i18n="brand">{{BRAND}}</span>
     </a>
     <nav class="nav" id="nav"></nav>
     <div class="topbar-right">
@@ -34,7 +39,7 @@
 <footer class="footer">
   <div class="wrap footer-inner">
     <div>
-      <div style="font-weight:650;color:var(--text)">⏳ <span data-i18n="brand">The Time Capsule</span></div>
+      <div style="font-weight:650;color:var(--text)">⏳ <span data-i18n="brand">{{BRAND}}</span></div>
       <div data-i18n="footer.since">Цифровые капсулы времени с 2014 года.</div>
     </div>
     <div style="display:flex;gap:18px;flex-wrap:wrap;align-items:flex-start">
@@ -50,7 +55,7 @@
 <div class="toasts" id="toasts"></div>
 <div id="modal-root"></div>
 
-<script src="/static/i18n.js"></script>
-<script src="/static/app.js"></script>
+<script src="/static/i18n.js?v={{VER}}"></script>
+<script src="/static/app.js?v={{VER}}"></script>
 </body>
 </html>

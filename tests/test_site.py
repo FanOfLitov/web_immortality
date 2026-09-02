@@ -182,6 +182,59 @@ def test_spa_routes_served(client):
     assert client.get("/c/anything").status_code == 200
 
 
+def test_index_is_rendered_with_brand(client):
+    """Название сайта подставляет бэкенд — в HTML не должно остаться плейсхолдеров."""
+    from app.config import settings
+
+    response = client.get("/")
+    assert response.status_code == 200
+    html = response.text
+    import re
+
+    assert not re.search(r"\{\{\w+\}\}", html), "в HTML остались неподставленные плейсхолдеры"
+    assert f"<title>{settings.brand_name} — " in html
+    assert f'data-brand="{settings.brand_name}"' in html
+    assert "/static/app.js?v=" in html  # версионирование статики против кэша браузера
+    assert response.headers["cache-control"] == "no-cache"
+    # Остальные SPA-роуты отдают тот же отрендеренный шаблон.
+    assert not re.search(r"\{\{\w+\}\}", client.get("/faq").text)
+
+
+def test_brand_follows_settings(client):
+    """IMMORTALITY_BRAND / IMMORTALITY_APP_NAME перебивают название без правки index.html."""
+    from app.config import settings
+
+    original_app, original_brand = settings.app_name, settings.brand
+    try:
+        settings.brand = "Test Brand"
+        assert settings.brand_name == "Test Brand"
+        html = client.get("/").text
+        assert "Test Brand" in html
+        assert "Immortality" not in html
+        # Название в Swagger (title приложения) фиксируется при импорте, а index.html
+        # рендерится на каждый запрос — поэтому переименование видно сразу, без танцев.
+        assert client.get("/openapi.json").json()["info"]["title"]
+    finally:
+        settings.app_name = original_app
+        settings.brand = original_brand
+
+
+def test_assets_have_no_unrendered_placeholders(client):
+    """/static/* не проходит через рендерер, поэтому плейсхолдеров там быть не должно."""
+    import re
+    from app.main import STATIC_DIR
+
+    for name in ("app.js", "styles.css"):
+        text = (STATIC_DIR / name).read_text(encoding="utf-8")
+        assert not re.search(r"\{\{\w+\}\}", text), f"плейсхолдер не подставлен в {name}"
+        served = client.get(f"/static/{name}")
+        assert served.status_code == 200
+    # Словари i18n намеренно содержат {{BRAND}} — их подставляет t()/withBrand().
+    i18n = (STATIC_DIR / "i18n.js").read_text(encoding="utf-8")
+    assert i18n.count("{{BRAND}}") == 2
+    assert "Immortality" in i18n  # запасное значение, если страница отдана минуя рендерер
+
+
 def _solve(question: str) -> int:
     digits = [int(x) for x in question.replace("?", "").split() if x.isdigit()]
     return digits[0] + digits[1] if "+" in question else digits[0] - digits[1]

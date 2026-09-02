@@ -17,8 +17,14 @@ class Settings(BaseSettings):
         extra="ignore",
     )
 
-    app_name: str = "The Time Capsule"
+    app_name: str = "Immortality"
     debug: bool = False
+    # Название в шапке, подвале и <title>. По умолчанию берётся app_name,
+    # но можно задать отдельно: IMMORTALITY_BRAND=...
+    brand: str | None = None
+
+    # Подпись под названием в шапке (index.html -> <title>).
+    tagline: str = "запечатай будущее"
 
     # Адрес сайта для ссылок в письмах, которые рассылает фоновый планировщик
     # (у него нет входящего запроса, из которого можно взять базовый URL).
@@ -50,7 +56,7 @@ class Settings(BaseSettings):
     smtp_user: str | None = None
     smtp_password: str | None = None
     smtp_use_tls: bool = True
-    mail_from: str = "capsule@thetimecapsule.local"
+    mail_from: str = "capsule@immortality.local"
 
     # Ограничения капсул
     max_title_length: int = 200
@@ -63,6 +69,11 @@ class Settings(BaseSettings):
     @property
     def smtp_configured(self) -> bool:
         return bool(self.smtp_host)
+
+    @property
+    def brand_name(self) -> str:
+        """Бренд, который видит пользователь (шапка, подвал, <title>, Swagger)."""
+        return (self.brand or self.app_name).strip() or "Immortality"
 
     def ensure_dirs(self) -> None:
         for path in (self.data_dir, self.upload_dir, self.mail_outbox_dir):

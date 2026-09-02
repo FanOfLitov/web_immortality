@@ -1,4 +1,4 @@
-/* The Time Capsule — клиентское приложение (SPA без зависимостей). */
+/* Immortality — клиентское приложение (SPA без зависимостей). */
 (function () {
   'use strict';
 
@@ -17,9 +17,19 @@
     timers: []
   };
 
+  var BRAND = document.body.dataset.brand || 'Immortality';
+
+  // Подставляет бренд в тексты, которые не проходят через t() (About, FAQ).
+  function withBrand(text) {
+    return String(text).replace(/\{\{BRAND\}\}/g, BRAND);
+  }
+
   function t(key) {
     var dict = window.I18N[state.lang] || window.I18N.en;
-    return dict[key] !== undefined ? dict[key] : (window.I18N.en[key] || key);
+    var text = dict[key] !== undefined ? dict[key] : (window.I18N.en[key] || key);
+    // Бренд приходит с бэкенда (IMMORTALITY_APP_NAME / IMMORTALITY_BRAND),
+    // поэтому переименование сайта не требует правки словарей.
+    return String(text).replace(/\{\{BRAND\}\}/g, BRAND);
   }
 
   // --- Утилиты -------------------------------------------------------------
@@ -193,7 +203,7 @@
 
   function renderChrome() {
     document.documentElement.lang = state.lang;
-    document.title = t('brand') + ' — ' + t('hero.title');
+    document.title = BRAND + ' — ' + t('hero.title');
 
     var nav = document.getElementById('nav');
     nav.innerHTML = '';
@@ -1103,7 +1113,7 @@
     var card = el('div', { class: 'card' });
     window.ABOUT_TEXT[state.lang].forEach(function (block) {
       card.appendChild(el('h3', { text: block[0] }));
-      card.appendChild(el('p', { class: 'muted', text: block[1] }));
+      card.appendChild(el('p', { class: 'muted', text: withBrand(block[1]) }));
     });
     wrap.appendChild(card);
 
@@ -1127,7 +1137,7 @@
     root.appendChild(wrap);
     wrap.appendChild(sectionHead(t('faq.title'), ''));
     window.FAQ_ITEMS[state.lang].forEach(function (qa) {
-      var answer = el('div', { class: 'faq-a hidden', text: qa[1] });
+      var answer = el('div', { class: 'faq-a hidden', text: withBrand(qa[1]) });
       var mark = el('span', { class: 'mk', text: '+' });
       var question = el('div', { class: 'faq-q' }, [el('span', { text: qa[0] }), mark]);
       question.addEventListener('click', function () {

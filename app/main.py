@@ -1,13 +1,13 @@
-"""Точка входа приложения The Time Capsule."""
+"""Точка входа приложения Immortality (клон The Time Capsule)."""
 from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 
 from .config import settings
@@ -19,22 +19,54 @@ logging.basicConfig(
     level=logging.INFO,
     format="%(asctime)s %(levelname)-7s %(name)s | %(message)s",
 )
-logger = logging.getLogger("timecapsule")
+logger = logging.getLogger("immortality")
 
 STATIC_DIR = Path(__file__).resolve().parent.parent / "static"
+
+
+def _static_version() -> str:
+    """Короткий «отпечаток» статики: меняется при правке любого файла в static/.
+
+    Нужен, чтобы браузер не держал в кэше старый index.html, app.js или styles.css
+    после того, как вы что-то поправили и перезапустили сервер.
+    """
+    digest = 0xCBF29CE484222325
+    for path in sorted(STATIC_DIR.glob("*")):
+        if not path.is_file():
+            continue
+        stat = path.stat()
+        for value in (path.name.encode(), str(stat.st_mtime_ns).encode(), str(stat.st_size).encode()):
+            for byte in value:
+                digest = ((digest ^ byte) * 0x100000001B3) & 0xFFFFFFFFFFFFFFFF
+    return f"{digest:016x}"[:12]
+
+
+def render_index() -> str:
+    """index.html — это ещё и шаблон: сюда подставляются бренд и версия статики.
+
+    Поэтому название сайта достаточно поменять один раз — в .env
+    (IMMORTALITY_APP_NAME или IMMORTALITY_BRAND), а не переписывать index.html,
+    static/i18n.js и документацию по отдельности.
+    """
+    html = (STATIC_DIR / "index.html").read_text(encoding="utf-8")
+    return (
+        html.replace("{{BRAND}}", settings.brand_name)
+        .replace("{{TAGLINE}}", settings.tagline)
+        .replace("{{VER}}", _static_version())
+    )
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     init_db()
     scheduler.start()
-    logger.info("%s запущен", settings.app_name)
+    logger.info("%s запущен", settings.brand_name)
     yield
     await scheduler.stop()
 
 
 app = FastAPI(
-    title=settings.app_name,
+    title=settings.brand_name,
     description="Цифровые капсулы времени: запечатай сообщение сегодня — открой в будущем.",
     version="2.0.0",
     lifespan=lifespan,
@@ -74,20 +106,25 @@ app.mount("/media", StaticFiles(directory=str(settings.upload_dir)), name="media
 app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 
 
+def spa_html() -> HTMLResponse:
+    """HTML всегда отдаём с no-cache: правка статики видна сразу после перезапуска."""
+    return HTMLResponse(render_index(), headers={"cache-control": "no-cache"})
+
+
 @app.get("/", include_in_schema=False)
-def index() -> FileResponse:
-    return FileResponse(STATIC_DIR / "index.html")
+def index() -> HTMLResponse:
+    return spa_html()
 
 
 @app.get("/c/{slug}", include_in_schema=False)
-def capsule_page(slug: str) -> FileResponse:
+def capsule_page(slug: str) -> HTMLResponse:
     """Уникальная ссылка капсулы — SPA разберёт путь на клиенте."""
-    return FileResponse(STATIC_DIR / "index.html")
+    return spa_html()
 
 
 @app.get("/{page}", include_in_schema=False)
-def spa_page(page: str) -> FileResponse:
+def spa_page(page: str) -> Response:
     """Остальные разделы отдаём тем же SPA (клиентский роутинг)."""
     if "." in page:
         return JSONResponse(status_code=404, content={"detail": "Not found"})
-    return FileResponse(STATIC_DIR / "index.html")
+    return spa_html()
