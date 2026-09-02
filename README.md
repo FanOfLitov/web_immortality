@@ -54,7 +54,34 @@
 
 ---
 
+## Получение кода
+
+⚠️ Ветка `main` в репозитории содержит только `README.md`. Весь код клона лежит
+в ветке `arena/01a02e85-web-immortality`:
+
+```bash
+git clone https://github.com/FanOfLitov/web_immortality.git
+cd web_immortality
+git checkout arena/01a02e85-web-immortality
+git pull
+```
+
+Если проект уже склонирован и в `app/` видны файлы `database.py`, `models/user.py`,
+`routers/polls.py` — это старый код мессенджера, а не этот клон. Обновитесь командой выше
+(или `git fetch origin && git reset --hard origin/arena/01a02e85-web-immortality`).
+
 ## Запуск
+
+Самый простой вариант — один скрипт, он же работает и на Windows, и на Linux/macOS:
+
+```bash
+python run.py                 # сам создаст .venv, поставит пакеты, нальёт демо-данные
+```
+
+Полезные флаги: `--port 8080`, `--dev` (autoreload + debug), `--reset-db`, `--seed`,
+`--no-seed`, `--no-browser`.
+
+### Вручную, Linux / macOS
 
 ```bash
 python3 -m venv .venv
@@ -66,14 +93,49 @@ cp .env.example .env          # задайте IMMORTALITY_SECRET_KEY
 .venv/bin/python -m uvicorn app.main:app --host 0.0.0.0 --port 8000
 ```
 
+### Вручную, Windows (PowerShell)
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\Activate.ps1        # либо .venv\Scripts\activate.bat для cmd.exe
+python -m pip install -r requirements.txt
+
+Copy-Item .env.example .env         # задайте IMMORTALITY_SECRET_KEY
+python seed_demo.py                 # необязательно: демо-капсулы и блог
+
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000
+```
+
+Активировать окружение не обязательно: вместо `python` можно каждый раз писать
+`.\.venv\Scripts\python.exe` (на Linux — `.venv/bin/python`). Без активации
+`pip install` ставит пакеты в глобальный Python, а не в `.venv`.
+
+Если PowerShell пишет «не удается загрузить файл ... ExecutionPolicy»:
+
+```powershell
+Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
+```
+
+или запускайте интерпретатор прямым путём, минуя `Activate.ps1`.
+
 - Сайт: <http://localhost:8000>
 - Swagger: <http://localhost:8000/docs>
 
-Тесты:
+### Тесты
 
 ```bash
-.venv/bin/python -m pytest -q      # 27 passed
+.venv/bin/python -m pytest -q      # Linux/macOS, 27 passed
+.\.venv\Scripts\python.exe -m pytest -q   # Windows
 ```
+
+### Частые ошибки
+
+| Сообщение | Причина и решение |
+|---|---|
+| `AttributeError: 'Settings' object has no attribute 'DATABASE_URL'` | Старый код мессенджера вместо клона — в `app/` нет `config.py` с настройками этого проекта. Сделайте `git checkout arena/01a02e85-web-immortality && git pull` (см. «Получение кода»). |
+| `source : Имя "source" не распознано` | `source` — команда bash. В PowerShell активируют через `.\.venv\Scripts\Activate.ps1`, а на Windows вообще достаточно `py run.py`. |
+| `ModuleNotFoundError: No module named 'fastapi'` | Пакеты поставились в глобальный Python, потому что venv не был активирован. Либо активируйте его, либо запускайте `python run.py`. |
+| `python3` не найден | На Windows команда называется `py` (или `python`). |
 
 ---
 
@@ -152,6 +214,7 @@ static/
   styles.css           тёмная изумрудная тема
 tests/                 27 тестов: капсулы, наблюдатели, витрины, блог, капча
 seed_demo.py           демо-данные: блог, вскрытые и запечатанные капсулы
+run.py               универсальный запуск: venv + зависимости + uvicorn (Win/Linux/macOS)
 ```
 
 ---
