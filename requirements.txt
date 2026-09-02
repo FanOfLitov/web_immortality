@@ -1,0 +1,17 @@
+# The Time Capsule — зависимости. Требуется Python 3.11+.
+# Пакеты закреплены снизу (проверенный набор — на Python 3.11 и 3.14, Linux и Windows).
+# Чтобы заморозить точные версии под свой интерпретатор: pip freeze > requirements.lock.txt
+fastapi>=0.115
+uvicorn[standard]>=0.30
+SQLAlchemy>=2.0.30
+pydantic>=2.7
+pydantic-settings>=2.3
+email-validator>=2.1
+PyJWT>=2.8
+argon2-cffi>=23.1
+cryptography>=42.0
+python-multipart>=0.0.9
+
+# для тестов
+pytest>=8.0
+httpx>=0.27
